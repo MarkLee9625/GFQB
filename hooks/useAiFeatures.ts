@@ -6,10 +6,26 @@ import { parseMarkdownToHtml } from '../src/utils/fileHelpers';
 import { toast } from '../src/utils/toast';
 import { isSpecialCategory } from '../src/constants';
 import { getGraphCache, saveGraphCache, contentHash } from '../services/graphCache';
+import { FOREWORD_TITLE, getForewordOrder } from '../src/utils/articleSort';
+
+// 本应用自产的两类「特别报道」：再生成导读/图谱时不能把它们当成本期文章喂给模型，
+// 否则旧导读（或含脚本的旧图谱 HTML）会进入上下文，造成自我引用和篇幅膨胀。
+const KNOWLEDGE_GRAPH_TITLE = '本期技术知识图谱';
+const SELF_GENERATED_TITLES = new Set([FOREWORD_TITLE, KNOWLEDGE_GRAPH_TITLE]);
+
+/** 可进入 AI 导读/图谱上下文的文章：有正文或 PDF，且不是封面封底与 AI 自产文章 */
+function isAiInputArticle(article: Article): boolean {
+  return (
+    !isSpecialCategory(article.category) &&
+    !SELF_GENERATED_TITLES.has(article.title) &&
+    !!(article.content || article.pdfData)
+  );
+}
 
 interface UseAiFeaturesOptions {
   articles: Article[];
-  createArticle: (article: Partial<Article>) => Promise<Article | undefined>;
+  createArticle: (article: Partial<Article>, options?: { order?: number }) => Promise<Article | undefined>;
+  updateArticle: (id: number, updates: Partial<Article>, options?: { immediate?: boolean }) => void;
   setCurrentId: (id: number | null) => void;
   setImportProgress: (progress: { stage: string; details: string } | null) => void;
   importProgress: { stage: string; details: string } | null;
@@ -18,6 +34,7 @@ interface UseAiFeaturesOptions {
 export function useAiFeatures({
   articles,
   createArticle,
+  updateArticle,
   setCurrentId,
   setImportProgress,
   importProgress,
@@ -25,46 +42,53 @@ export function useAiFeatures({
   const handleGenerateForeword = useCallback(async () => {
     if (importProgress) return;
     // 用内容判定有效性（默认标题是'无标题'，比对占位标题字符串不可靠）
-    const validArticles = articles.filter(a =>
-      !isSpecialCategory(a.category) &&
-      (a.content || a.pdfData)
-    );
+    const validArticles = articles.filter(isAiInputArticle);
 
     if (validArticles.length === 0) {
       toast.warning("当前没有任何有效文章，无法生成导读！请先添加文章内容。");
       return;
     }
 
-    setImportProgress({ stage: 'generating', details: 'DeepSeek 正在纵览全文，撰写本期卷首语，请稍候 (约 30-60 秒)...' });
+    setImportProgress({ stage: 'generating', details: 'DeepSeek 正在纵览全文，撰写本期卷首语，请稍候 (约 1-3 分钟)...' });
 
     try {
       const htmlContent = await generateForeword(validArticles);
 
-      const newArt = await createArticle({
-        title: '本期导读 / 卷首语',
+      const forewordPayload: Partial<Article> = {
+        title: FOREWORD_TITLE,
         category: '特别报道',
         content: htmlContent,
         abstract: '本文由 AI 根据本期收录的工法情报(含正文)自动统稿生成，旨在为您提供宏观的技术导览。',
-        isPublished: true
-      });
+        isPublished: true,
+      };
+      // 放在封面之后、所有正文/论文之前（通用 createArticle 默认追加到末尾，会排到封底之后）
+      const forewordOrder = getForewordOrder(articles);
+      const existingForeword = articles.find(
+        a => a.title === FOREWORD_TITLE && !isSpecialCategory(a.category)
+      );
 
-      if (newArt) {
-        setCurrentId(newArt.id);
-        toast.success('✨ 卷首语生成成功！AI 已自动为您排版。');
+      if (existingForeword) {
+        // 同一期只保留一篇导读：重新生成时覆盖旧稿，并把位置校正到封面之后
+        updateArticle(existingForeword.id, { ...forewordPayload, order: forewordOrder }, { immediate: true });
+        setCurrentId(existingForeword.id);
+        toast.success('✨ 卷首语生成成功！已自动排版在封面之后。');
+      } else {
+        const newArt = await createArticle(forewordPayload, { order: forewordOrder });
+        if (newArt) {
+          setCurrentId(newArt.id);
+          toast.success('✨ 卷首语生成成功！已自动排版在封面之后。');
+        }
       }
     } catch (err) {
       toast.error('生成卷首语失败: ' + (err instanceof Error ? err.message : '未知错误'));
     } finally {
       setImportProgress(null);
     }
-  }, [articles, createArticle, setCurrentId, setImportProgress, importProgress]);
+  }, [articles, createArticle, updateArticle, setCurrentId, setImportProgress, importProgress]);
 
   const handleGenerateGraph = useCallback(async (skipCache = false) => {
     if (importProgress) return;
-    const validArticles = articles.filter(a =>
-      !isSpecialCategory(a.category) &&
-      (a.content || a.pdfData)
-    );
+    const validArticles = articles.filter(isAiInputArticle);
 
     if (validArticles.length === 0) {
       { toast.warning("当前无有效内容或 PDF 附件，无法提取图谱！"); return; }
@@ -105,7 +129,7 @@ export function useAiFeatures({
       const htmlContent = generateGraphHtml(graphData);
 
       const newArt = await createArticle({
-        title: '本期技术知识图谱',
+        title: KNOWLEDGE_GRAPH_TITLE,
         category: '特别报道',
         content: htmlContent,
         abstract: '本图谱由 AI 引擎根据全刊内容(含深度解析的PDF文献)自动提炼，展示了本期收录的核心工艺、材料与设备之间的技术拓扑关系。',
@@ -147,10 +171,7 @@ export function useAiFeatures({
     );
     if (!confirmed) return;
 
-    const validArticles = articles.filter(a =>
-      !isSpecialCategory(a.category) &&
-      (a.content || a.pdfData)
-    );
+    const validArticles = articles.filter(isAiInputArticle);
 
     if (validArticles.length === 0) {
       { toast.warning("当前无有效内容或 PDF 附件，无法提取图谱！"); return; }

@@ -23,7 +23,6 @@ export function hasPrintableBodyContent(processedHtml: string): boolean {
 
 interface ProcessedContentArticle {
     article: Article;
-    tagsHtml: string;
     processedContent: string;
     hasContent: boolean;
     pdfImages: string[];
@@ -35,7 +34,6 @@ async function processContentArticle(
     article: Article,
     options: ExportOptions
 ): Promise<Omit<ProcessedContentArticle, 'pdfTruncated'> & { pdfTruncated: false }> {
-    const tagsHtml = (article.tags || []).map(t => `<span class="tag-item">${escapeHtml(t)}</span>`).join('');
     let processedContent = await processMediaForPrint(article.content || '');
     if (options.includeImages !== false) {
         processedContent = await inlineOnlineImages(processedContent);
@@ -59,7 +57,26 @@ async function processContentArticle(
             }
         }
     }
-    return { article, tagsHtml, processedContent, hasContent, pdfImages, pdfConversionFailed, pdfTruncated: false as const };
+    return { article, processedContent, hasContent, pdfImages, pdfConversionFailed, pdfTruncated: false as const };
+}
+
+/**
+ * 期刊式文章头：标题 + 题下双线 + 关键词行。
+ * 标题上方不排栏目小标（用户 2026-12-29 要求去掉「特别报道」「工法」这类行）。
+ * 旧版用「标题 + 标签药丸」并逐篇追加 Logo 页脚，打印时既不像期刊，
+ * 也常把页脚顶到单独一页形成近乎空白的尾页。
+ */
+function renderArticleHeader(article: Article): string {
+    const keywords = (article.tags || [])
+        .map(t => (t || '').trim())
+        .filter(Boolean)
+        .join(' · ');
+    return `
+            <div class="article-header">
+                <h1>${escapeHtml(article.title)}</h1>
+                <div class="article-rule"></div>
+                ${keywords ? `<div class="article-keywords"><b>关键词</b>${escapeHtml(keywords)}</div>` : ''}
+            </div>`;
 }
 
 function renderCover(article: Article, alternateDesign: boolean): string {
@@ -177,8 +194,8 @@ function renderPdfPages(articleId: number, images: string[]): string {
     ).join('');
 }
 
-function renderContentArticle(p: ProcessedContentArticle, logo: string): string {
-    const { article, tagsHtml, processedContent, hasContent, pdfImages, pdfConversionFailed, pdfTruncated } = p;
+function renderContentArticle(p: ProcessedContentArticle): string {
+    const { article, processedContent, hasContent, pdfImages, pdfConversionFailed, pdfTruncated } = p;
     const pdfHtmlContent = renderPdfPages(article.id, pdfImages);
     const truncateNotice = pdfTruncated
         ? `<div class="media-print-placeholder" style="margin: 20px 0; padding: 24px; border: 2px dashed #d1d5db; border-radius: 8px; text-align: center; background: #f9fafb;">
@@ -195,16 +212,9 @@ function renderContentArticle(p: ProcessedContentArticle, logo: string): string 
             return `
             <div class="print-page-wrapper article-wrapper" data-article-id="${article.id}" data-pdf-pages="${pdfImages.length}">
                 <div class="normal-container">
-                    <div class="article-header">
-                        <h1>${escapeHtml(article.title)}</h1>
-                        <div class="article-meta"><div class="tag-cloud">${tagsHtml}</div></div>
-                    </div>
+                    ${renderArticleHeader(article)}
                     <div class="summary-card"><div class="summary-label">摘要</div><p>${escapeHtml(article.abstract)}</p></div>
                     ${truncateNotice}
-                    <div class="article-footer-knowledge-base">
-                        ${logo ? `<img src="${logo}" class="footer-logo" />` : ''}
-                        SWS KNOWLEDGE BASE
-                    </div>
                 </div>
             </div>` + pdfHtmlContent;
         }
@@ -214,23 +224,13 @@ function renderContentArticle(p: ProcessedContentArticle, logo: string): string 
     return `
     <div class="print-page-wrapper article-wrapper" data-article-id="${article.id}" data-pdf-pages="${pdfImages.length}">
         <div class="normal-container">
-            <div class="article-header">
-                <h1>${escapeHtml(article.title)}</h1>
-                <div class="article-meta">
-                    <div class="tag-cloud">${tagsHtml}</div>
-                </div>
-            </div>
+            ${renderArticleHeader(article)}
             ${article.abstract ? `<div class="summary-card"><div class="summary-label">摘要</div><p>${escapeHtml(article.abstract)}</p></div>` : ''}
             ${hasContent ? `<div class="sws-prose">${processedContent}</div>` : ''}
             ${pdfConversionFailed ? `<div class="media-print-placeholder" style="margin: 30px 0; padding: 40px; border: 2px dashed #d1d5db; border-radius: 8px; text-align: center; background: #f9fafb;">
                 <p style="color: #6b7280; font-size: 14px; margin: 0;">📄 PDF文档转换失败，请查看原文件获取完整PDF内容</p>
             </div>` : ''}
             ${truncateNotice}
-            <div class="article-footer-knowledge-base">
-                ${logo ? `<img src="${logo}" class="footer-logo" />` : ''}
-                SWS KNOWLEDGE BASE
-            </div>
-            ${hasContent ? `<div class="article-end-mark">- End of Article -</div>` : ''}
         </div>
     </div>` + pdfHtmlContent;
 }
@@ -305,11 +305,10 @@ export async function generatePrintableHTML(
         <div class="print-page-wrapper toc-page" style="display:block !important;">
             <div class="toc-container">
                 <div class="toc-header">
-                    <h1>目 录</h1>
-                    <div style="font-size:12px; color:#666; margin-top:5px; letter-spacing:2px;">CONTENTS</div>
+                    <h1>目录</h1>
+                    <div class="toc-subtitle">Contents</div>
                 </div>
                 <ul class="toc-list">${tocItems}</ul>
-                <div style="font-size:11px;color:#999;text-align:center;margin-top:24px;">页码以实际打印为准</div>
             </div>
         </div>`;
     }
@@ -324,7 +323,12 @@ export async function generatePrintableHTML(
 
     for (const c of covers) bodyHtml += renderCover(c, alternateDesign);
     if (tocHtml) bodyHtml += markFirst(tocHtml);
-    for (const p of processed) bodyHtml += markFirst(renderContentArticle(p, logo));
+    for (const p of processed) bodyHtml += markFirst(renderContentArticle(p));
+    // 正文首篇去掉题头上方的分隔线（它紧接目次页，画线会看起来像残留页眉）
+    bodyHtml = bodyHtml.replace(
+        'class="print-page-wrapper article-wrapper"',
+        'class="print-page-wrapper article-wrapper first-article"'
+    );
     // 无封面无目录时首篇正文即第一页，markFirst 已处理；有封面时首个内容块仍需取消 break-before
     for (const b of backs) bodyHtml += renderBackCover(b, alternateDesign, logo);
 
@@ -333,5 +337,14 @@ export async function generatePrintableHTML(
         ? `打印专用版-${coverForName.issueText || 'NO.01'}-${coverForName.dateText || ''}`
         : '打印专用版-工法情报';
 
-    return getPrintableSkeleton({ contentHtml: bodyHtml, title: docTitle });
+    return getPrintableSkeleton({
+        contentHtml: bodyHtml,
+        title: docTitle,
+        meta: {
+            journalName: '工法情报',
+            journalEn: 'SHIPBUILDING INTELLIGENCE',
+            issueText: coverForName?.issueText,
+            dateText: coverForName?.dateText,
+        },
+    });
 }

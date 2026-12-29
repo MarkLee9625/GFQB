@@ -65,12 +65,21 @@ describe('readV2Store', () => {
     expect(s?.method).toBe('gzip');
   });
 
-  it('缺任一段即 null', () => {
+  it('缺 meta/bodies 才判 v1；媒体未就绪仍算 v2（R-perf 尾段布局）', () => {
     W.__SWS_FORMAT__ = 'v2';
-    W.__SWS_V2_META_B64__ = Buffer.from('[]', 'utf8').toString('base64');
+    // 缺 meta → 不是可用的 v2
     W.__SWS_V2_BODIES_B64__ = [];
-    // 缺 MEDIA
+    W.__SWS_V2_MEDIA__ = [];
     expect(readV2Store()).toBeNull();
+
+    // meta+bodies 齐、媒体尚未解析到（新版媒体在文档末尾的非执行块里）：
+    // 不能判成 v1 老包，否则整包走错路径、骨架显示空目录
+    W.__SWS_V2_META_B64__ = Buffer.from('[]', 'utf8').toString('base64');
+    delete W.__SWS_V2_MEDIA__;
+    const s = readV2Store();
+    expect(s).not.toBeNull();
+    expect(s?.mediaIds).toBeNull();
+    expect(s?.media).toEqual([]);
   });
 
   it('method 缺省为 none', () => {

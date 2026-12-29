@@ -135,5 +135,21 @@ export function getClientMediaMethodsCode(): string {
                 self.loadMediaElement(ph, parseInt(ph.dataset.articleIndex), parseInt(ph.dataset.mediaIndex), ph.dataset.mediaType);
             }
         },
+        observeNewPlaceholders: function(container) {
+            if (!container) return;
+            if (!this.mediaObserver) {
+                var self = this;
+                var list = container.querySelectorAll('.media-lazy-placeholder');
+                for (var i = 0; i < list.length; i++) {
+                    var ph = list[i];
+                    self.loadMediaElement(ph, parseInt(ph.dataset.articleIndex), parseInt(ph.dataset.mediaIndex), ph.dataset.mediaType);
+                }
+                return;
+            }
+            var nodes = container.querySelectorAll('.media-lazy-placeholder');
+            for (var k = 0; k < nodes.length; k++) {
+                try { this.mediaObserver.observe(nodes[k]); } catch(e) {}
+            }
+        },
 `;
 }

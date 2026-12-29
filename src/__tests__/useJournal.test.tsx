@@ -66,8 +66,8 @@ describe('useJournal', () => {
     });
 
     it('创建文章时自动分配 order', async () => {
-      const { result } = renderHook(() => useJournal());
-      await waitFor(() => expect(result.current.loading).toBe(false));
+        const { result } = renderHook(() => useJournal());
+        await waitFor(() => expect(result.current.loading).toBe(false));
 
       const maxBefore = Math.max(...result.current.articles.map(a => a.order || 0));
 
@@ -77,6 +77,24 @@ describe('useJournal', () => {
 
       const created = result.current.articles.find(a => a.title === 'OrderTest');
       expect(created?.order).toBeGreaterThanOrEqual(maxBefore + 1000);
+    });
+
+    it('可用 options.order 指定插入位置（导读紧跟封面）', async () => {
+      const { result } = renderHook(() => useJournal());
+      await waitFor(() => expect(result.current.loading).toBe(false));
+
+      await act(async () => {
+        await result.current.createArticle(
+          { title: '本期导读 / 卷首语', category: '特别报道' },
+          { order: -5 }
+        );
+      });
+
+      const created = result.current.articles.find(a => a.title === '本期导读 / 卷首语');
+      expect(created?.order).toBe(-5);
+      const idx = result.current.articles.findIndex(a => a.id === created?.id);
+      expect(idx).toBeGreaterThan(0);
+      expect(result.current.articles[idx - 1]?.category).toBe('封面');
     });
   });
 
@@ -97,6 +115,25 @@ describe('useJournal', () => {
         const updated = result.current.articles.find(a => a.id === first.id);
         expect(updated?.title).toBe('已更新标题');
       });
+    });
+
+    it('修改 order 后立即按新位置排序', async () => {
+      const { result } = renderHook(() => useJournal());
+      await waitFor(() => expect(result.current.loading).toBe(false));
+
+      await act(async () => {
+        await result.current.createArticle({ title: '待前置文章' });
+      });
+      const target = result.current.articles.find(a => a.title === '待前置文章');
+      expect(target).toBeTruthy();
+
+      act(() => {
+        result.current.updateArticle(target!.id, { order: -100 });
+      });
+
+      const idx = result.current.articles.findIndex(a => a.id === target!.id);
+      expect(idx).toBeGreaterThan(0);
+      expect(result.current.articles[idx - 1]?.category).toBe('封面');
     });
   });
 

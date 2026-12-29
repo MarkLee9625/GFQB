@@ -6,10 +6,29 @@ export function getReaderSkeleton(options: {
     sidebarMeta: string;
     logo: string;
     tocListHtml: string;
-    articlesJson: string;
-    configJson: string;
-    compressionMethod: string;
+    /** v1 整包（缺省走 v2，v1 仅旧 Worker 残留兼容） */
+    articlesJson?: string;
+    configJson?: string;
+    compressionMethod?: string;
+    /** v2 旧单段注入脚本（兼容旧调用；六变量同处一 script） */
+    v2InjectionScript?: string;
+    /** v2 头段注入（FORMAT/METHOD/META/BODIES/CONFIG）：插在骨架之前 */
+    v2InjectionHead?: string;
+    /** v2 尾段注入（媒体非执行数据块）：插在 `</body>` 前 */
+    v2InjectionTail?: string;
 }) {
+    const v2Tail = options.v2InjectionTail || '';
+    const dataScript = options.v2InjectionHead
+        ? options.v2InjectionHead
+        : options.v2InjectionScript
+        ? options.v2InjectionScript
+        : `
+<script>
+window.__SWS_DATA_ARTICLES_B64__ = "${(options.articlesJson || '').replace(/<\//g, '<\\/')}";
+window.__SWS_DATA_CONFIG_B64__ = "${(options.configJson || '').replace(/<\//g, '<\\/')}";
+window.__SWS_COMPRESSION_METHOD__ = "${options.compressionMethod || 'gzip'}";
+</script>
+`;
     return `
 <!DOCTYPE html>
 <html>
@@ -38,11 +57,7 @@ export function getReaderSkeleton(options: {
 }
 </style>
 
-<script>
-window.__SWS_DATA_ARTICLES_B64__ = "${options.articlesJson.replace(/<\//g, '<\\/')}";
-window.__SWS_DATA_CONFIG_B64__ = "${options.configJson.replace(/<\//g, '<\\/')}";
-window.__SWS_COMPRESSION_METHOD__ = "${options.compressionMethod}";
-</script>
+${dataScript}
 
 <div id="app-root">
     <div id="top-controls">
@@ -59,6 +74,7 @@ window.__SWS_COMPRESSION_METHOD__ = "${options.compressionMethod}";
             <div class="sidebar-meta">${options.sidebarMeta}</div>
         </div>
         <div class="search-box"><input type="text" id="search-input" class="search-input" placeholder="搜索文章..." /></div>
+        <div id="v2-status" style="padding:0 16px 8px 16px;font-size:11px;color:#9ca3af;display:none;"></div>
         <ul id="article-list"></ul>
         <div class="sidebar-footer">${options.logo ? `<img src="${options.logo}" class="sidebar-logo" />` : ''}</div>
     </div>
@@ -75,6 +91,7 @@ ${getReaderTemplates()}
 <script>
 ${getClientScript()}
 </script>
+${v2Tail}
 </body>
 </html>`;
 }

@@ -12,7 +12,7 @@
  */
 
 import { compressData, countLargePngs, uint8ArrayToBase64 } from './compression';
-import { buildV2InjectionScript, buildV2Manifest } from './v2format';
+import { buildV2InjectionParts, buildV2Manifest } from './v2format';
 
 export type ReaderExportFormat = 'v1' | 'v2';
 
@@ -109,8 +109,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       ? 'none'
       : 'gzip';
     self.postMessage({ type: 'EXPORT_PROGRESS', percent: 95, message: '压缩完成，准备返回...' });
-    // 注入脚本在 Worker 内拼好：100MB 级数组只在 Worker 侧驻留，主线程只做一次模板替换
-    const injectionScript = buildV2InjectionScript({
+    // 注入在 Worker 内拼好并拆成两段：head（KB 级，骨架之前）+ tail（MB 级媒体块，文档末尾）。
+    // 100MB 级数组只在 Worker 侧驻留，主线程只做两次模板替换。
+    const injection = buildV2InjectionParts({
       metaB64,
       bodiesB64,
       media: manifest.media,
@@ -120,7 +121,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     self.postMessage({
       ...base,
       format: 'v2' as const,
-      injectionScript,
+      injectionHead: injection.head,
+      injectionTail: injection.tail,
       compressionMethod,
     });
   } catch (error) {

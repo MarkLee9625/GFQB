@@ -1,5 +1,6 @@
 // 第3期端到端复现编排（A4）：
-//   prep（工程备份+已打印PDF→映射）→ vitest 真实导出 → headless 打印 → 页图谱 strict+render
+//   prep（工程备份+已打印PDF→映射）→ vitest 真实导出 → CDP 打印（等目录页码估算）
+//   → 页图谱 strict+render → 目录页码准确性
 // 用法: npm run verify:print:issue3
 // 注意：不设 --expect-pages（健康总页数未知，首跑确定基线后再锁）。
 import { spawnSync } from 'node:child_process';
@@ -63,10 +64,16 @@ console.log('—— [2/4] vitest 真实导出（27 篇）');
   console.log(`issue3.print.html OK (${r.secs}s) ${(fs.statSync(ISSUE3_HTML).size / 1024 / 1024).toFixed(1)}MB`);
 }
 
-// Step 3: headless 打印
-console.log('—— [3/4] headless Chrome 打 PDF');
+// Step 3: headless 打印（CDP：等目录页码分页估算脚本跑完再截 PDF）
+console.log('—— [3/5] headless Chrome 打 PDF（CDP，等 __swsPageMap）');
 {
-  const r = sh(process.execPath, [path.join(HERE, 'print-pdf.mjs'), ISSUE3_HTML, ISSUE3_PDF]);
+  const r = sh(process.execPath, [
+    path.join(HERE, 'print-pdf-cdp.mjs'),
+    ISSUE3_HTML,
+    ISSUE3_PDF,
+    '--wait-js', 'window.__swsPageMap',
+    '--timeout', '180000',
+  ]);
   console.log(r.stdout || '');
   if (r.status !== 0 || r.error) {
     console.error(`打印失败: ${(r.stderr || '').slice(-2000)}`);
@@ -75,9 +82,18 @@ console.log('—— [3/4] headless Chrome 打 PDF');
 }
 
 // Step 4: 页图谱 strict+render（只报告，不设页数期望）
-console.log('—— [4/4] 页图谱判定（strict+render）');
+console.log('—— [4/5] 页图谱判定（strict+render）');
 {
   const r = sh(pyCmd, [...pyPre, path.join(HERE, 'page-map.py'), ISSUE3_PDF, '--strict', '--render']);
+  console.log(r.stdout || '');
+  if (r.stderr) console.error(r.stderr.slice(-1000));
+  if (r.status !== 0) process.exit(1);
+}
+
+// Step 5: 目录页码 vs 真实分页
+console.log('—— [5/5] 目录页码准确性（toc-accuracy）');
+{
+  const r = sh(pyCmd, [...pyPre, path.join(HERE, 'toc-accuracy.py'), ISSUE3_PDF]);
   console.log(r.stdout || '');
   if (r.stderr) console.error(r.stderr.slice(-1000));
   process.exit(r.status === 0 ? 0 : 1);

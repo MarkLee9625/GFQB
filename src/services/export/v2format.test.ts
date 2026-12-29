@@ -7,6 +7,7 @@ vi.stubGlobal('CompressionStream', undefined);
 vi.stubGlobal('DecompressionStream', undefined);
 import {
   V2_MEDIA_TOKEN_PREFIX,
+  buildV2InjectionParts,
   buildV2InjectionScript,
   buildV2Manifest,
   normalizePdfData,
@@ -155,5 +156,45 @@ describe('buildV2InjectionScript', () => {
     expect(inner).toContain('<\\/script');
     // 引号/反斜杠经 JSON 转义后可被 JS 正确解析
     expect(() => new Function(`${inner};return window.__SWS_V2_META_B64__;`)).not.toThrow();
+  });
+});
+
+describe('buildV2InjectionParts（R-perf：头段/尾段拆分）', () => {
+  const parts = {
+    metaB64: 'META',
+    bodiesB64: ['B0', 'B1'],
+    media: ['image/png,AAA', 'video/mp4,BBB'],
+    configB64: 'CFG',
+    compressionMethod: 'gzip',
+  };
+
+  it('head 只带 FORMAT/METHOD/META/BODIES/CONFIG，不含整张媒体表', () => {
+    const { head } = buildV2InjectionParts(parts);
+    expect(head).toContain('window.__SWS_FORMAT__="v2"');
+    expect(head).toContain('window.__SWS_V2_META_B64__="META"');
+    expect(head).toContain('window.__SWS_V2_BODIES_B64__=["B0","B1"]');
+    expect(head).toContain('window.__SWS_DATA_CONFIG_B64__="CFG"');
+    expect(head).not.toContain('image/png,AAA');
+    expect(head).not.toContain('window.__SWS_V2_MEDIA__=[');
+  });
+
+  it('tail 每项媒体一个非执行数据块 + id 表 + 旧存在性检查用的空占位', () => {
+    const { tail } = buildV2InjectionParts(parts);
+    expect(tail).toContain('<script type="text/plain" id="sws-m0">image/png,AAA</script>');
+    expect(tail).toContain('<script type="text/plain" id="sws-m1">video/mp4,BBB</script>');
+    expect(tail).toContain('window.__SWS_V2_MEDIA_IDS__=["sws-m0","sws-m1"]');
+    expect(tail).toContain('window.__SWS_V2_MEDIA__=[]');
+  });
+
+  it("媒体条目含 '<' 即拒绝（非执行块不得被提前闭合）", () => {
+    expect(() => buildV2InjectionParts({ ...parts, media: ['image/png,A</script>'] })).toThrow(/含 '<'/);
+  });
+
+  it('按需 getMedia 回填与数组回填等价', () => {
+    const m = buildV2Manifest([mkArticle({ id: 1, content: `<img src="${IMG}">`, coverImage: IMG })]);
+    const viaArray = restoreV2Article(m.bodyJsons[0], m.media);
+    const viaGetter = restoreV2Article(m.bodyJsons[0], [], (i) => m.media[i]);
+    expect(viaGetter.content).toBe(viaArray.content);
+    expect(viaGetter.coverImage).toBe(viaArray.coverImage);
   });
 });

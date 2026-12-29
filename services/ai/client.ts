@@ -54,7 +54,7 @@ export async function callDeepSeekAPI(options: CallOptions): Promise<string> {
     let lastError: Error | null = null;
     let effectiveMaxTokens = max_tokens;
     let effectiveMessages = messages;
-    let isEmptyContent = false;
+    let incompleteOutput = false;
 
     for (let attempt = 1; attempt <= retries; attempt++) {
         const controller = new AbortController();
@@ -63,9 +63,9 @@ export async function callDeepSeekAPI(options: CallOptions): Promise<string> {
         let timedOut = false;
         const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
 
-        if (attempt > 1 && isEmptyContent) {
+        if (attempt > 1 && incompleteOutput) {
             effectiveMaxTokens = Math.min(Math.round((effectiveMaxTokens || 16384) * 1.5), 131072);
-            console.warn(`[aiService] content 为空重试，max_tokens 提升至 ${effectiveMaxTokens}`);
+            console.warn(`[aiService] 输出不完整重试，max_tokens 提升至 ${effectiveMaxTokens}`);
         }
 
         if (attempt > 1 && lastError?.name === 'AbortError') {
@@ -116,19 +116,19 @@ export async function callDeepSeekAPI(options: CallOptions): Promise<string> {
                 throw new Error('AI 服务返回了无效的 JSON 响应');
             }
 
-            const message = data.choices?.[0]?.message;
-            let content = message?.content;
+            const choice = data.choices?.[0];
+            const message = choice?.message;
+            const content: string | undefined = message?.content;
+            const finishReason: string = choice?.finish_reason || 'unknown';
+            const usage = data.usage ? `usage: ${JSON.stringify(data.usage)}` : '无 usage 信息';
 
-            // DeepSeek Reasoner 模型：当 content 为空时，从 reasoning_content 提取
-            if (!content && message?.reasoning_content) {
-                console.warn(`[aiService] content 为空，尝试从 reasoning_content 提取（finish_reason: ${data.choices[0].finish_reason}）`);
-                content = message.reasoning_content;
-            }
-
-            if (!content) {
-                const finishReason = data.choices?.[0]?.finish_reason || 'unknown';
-                const usage = data.usage ? `usage: ${JSON.stringify(data.usage)}` : '无 usage 信息';
+            // 思考模式下 reasoning_content 只是内部草稿。content 为空或被长度截断时
+            // 绝不把 reasoning_content 当正文返回（2026-12-29 卷首语曾整篇存成思考草稿）。
+            if (!content || !content.trim()) {
                 throw new Error(`AI 服务返回内容为空（finish_reason: ${finishReason}, ${usage}）`);
+            }
+            if (finishReason === 'length') {
+                throw new Error(`AI 服务输出被长度截断（finish_reason: length, ${usage}）`);
             }
 
             console.log(`[aiService] API 调用成功 (尝试 ${attempt}/${retries})`);
@@ -142,8 +142,10 @@ export async function callDeepSeekAPI(options: CallOptions): Promise<string> {
             const isAbort = err.name === 'AbortError';
             const is5xx = /HTTP 5\d{2}/.test(err.message || '');
             const is429 = err.message.includes('429');
-            isEmptyContent = err.message.includes('AI 服务返回内容为空');
-            const isRetryable = isAbort || is5xx || is429 || isEmptyContent;
+            const isEmptyContent = err.message.includes('AI 服务返回内容为空');
+            const isTruncated = err.message.includes('AI 服务输出被长度截断');
+            incompleteOutput = isEmptyContent || isTruncated;
+            const isRetryable = isAbort || is5xx || is429 || incompleteOutput;
 
             if (!isRetryable || attempt >= retries) {
                 console.error(`[aiService] API 调用最终失败 (${attempt}/${retries}):`, err.message);

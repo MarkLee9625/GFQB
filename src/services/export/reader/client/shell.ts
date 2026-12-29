@@ -14,6 +14,11 @@ export function getClientShellHeadCode(): string {
         currentIndex: 0,
         alternateDesign: false,
         mediaObserver: null,
+        isV2: false,
+        v2Shells: [],
+        readyMap: null,
+        failedMap: null,
+        indexing: false,
 
         init: function() {
             try {
@@ -27,6 +32,20 @@ export function getClientShellHeadCode(): string {
                 if (newConfig.alternateDesign !== undefined) this.alternateDesign = newConfig.alternateDesign;
 
                 console.log('[Reader] App init, data length:', this.data.length);
+
+                this.isV2 = (window.__SWS_FORMAT__ === 'v2' && window.__SWS_V2_SHELLS__ && window.__SWS_V2_SHELLS__.length === this.data.length) ? true : false;
+                if (this.isV2) {
+                    this.v2Shells = window.__SWS_V2_SHELLS__;
+                    this.readyMap = {};
+                    this.failedMap = {};
+                    this.indexing = true;
+                    console.log('[Reader] v2 模式，外壳数:', this.v2Shells.length);
+                } else {
+                    this.v2Shells = [];
+                    this.readyMap = null;
+                    this.failedMap = null;
+                    this.indexing = false;
+                }
 
                 if (this.data.length === 0) {
                     console.error('[Reader] WARNING: No article data!');
@@ -70,6 +89,10 @@ export function getClientShellHeadCode(): string {
                     });
                 }
 
+                if (this.isV2) {
+                    try { this.updateV2Status(); } catch(e) { console.warn('[Reader] updateV2Status failed', e); }
+                }
+
                 document.addEventListener('keydown', function(e) {
                     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
                     switch(e.key) {
@@ -107,6 +130,126 @@ export function getClientShellHeadCode(): string {
 
 export function getClientShellTailCode(): string {
     return `
+        isReady: function(index) {
+            if (!this.isV2) return true;
+            var a = this.data[index];
+            if (!a) return false;
+            return this.readyMap && this.readyMap[a.id] ? true : false;
+        },
+        isFailed: function(index) {
+            if (!this.isV2) return false;
+            var a = this.data[index];
+            if (!a) return false;
+            return this.failedMap && this.failedMap[a.id] ? true : false;
+        },
+        getReadyCount: function() {
+            if (!this.isV2 || !this.readyMap) return this.data.length;
+            var n = 0; for (var k in this.readyMap) n++;
+            return n;
+        },
+        getFailedCount: function() {
+            if (!this.isV2 || !this.failedMap) return 0;
+            var n = 0; for (var k in this.failedMap) n++;
+            return n;
+        },
+        ensureBody: function(index) {
+            if (!this.isV2) return;
+            if (index < 0 || index >= this.data.length) return;
+            if (this.isReady(index) || this.isFailed(index)) return;
+            var loader = window.__SWS_V2_LOADER__;
+            if (!loader) return;
+            var self = this;
+            loader.loadBody(index).then(function(article) {
+                self.onBodyReady(index, article);
+            }).catch(function(e) {
+                console.error('[Reader] 正文解码失败', self.data[index] && self.data[index].title, e);
+                self.onBodyFail(index, e);
+            });
+        },
+        onBodyReady: function(index, article) {
+            if (!this.isV2) return;
+            this.data[index] = article;
+            window.__SWS_DATA_ARTICLES__[index] = article;
+            if (this.readyMap) this.readyMap[article.id] = true;
+            if (this.failedMap && this.failedMap[article.id]) delete this.failedMap[article.id];
+            try { if (this.refreshOne) this.refreshOne(index); } catch(e) { console.warn('[Reader] refreshOne failed', e); }
+            try { this.updateV2Status(); } catch(e) {}
+            var si = document.getElementById('search-input');
+            if (si && si.value) {
+                try { this.renderList(si.value.toLowerCase()); } catch(e) {}
+            }
+        },
+        onBodyFail: function(index, err) {
+            if (!this.isV2) return;
+            var a = this.data[index];
+            if (a && this.failedMap) this.failedMap[a.id] = true;
+            try { if (this.refreshOne) this.refreshOne(index); } catch(e) {}
+            try { this.updateV2Status(); } catch(e) {}
+        },
+        onIndexDone: function(failedCount) {
+            if (!this.isV2) return;
+            this.indexing = false;
+            try { this.updateV2Status(); } catch(e) {}
+            console.log('[Reader] v2 后台索引完成，失败:', failedCount);
+        },
+        retryFailed: function() {
+            if (!this.isV2 || !this.failedMap) return;
+            var self = this;
+            var ids = {};
+            for (var k in this.failedMap) ids[k] = true;
+            for (var i = 0; i < this.data.length; i++) {
+                var a = this.data[i];
+                if (a && ids[a.id]) {
+                    delete this.failedMap[a.id];
+                    try { if (this.refreshOne) this.refreshOne(i); } catch(e) {}
+                    this.ensureBody(i);
+                }
+            }
+            try { this.updateV2Status(); } catch(e) {}
+        },
+        retryOne: function(index) {
+            if (!this.isV2) return;
+            var a = this.data[index];
+            if (a && this.failedMap && this.failedMap[a.id]) delete this.failedMap[a.id];
+            try { if (this.refreshOne) this.refreshOne(index); } catch(e) {}
+            try { this.updateV2Status(); } catch(e) {}
+            this.ensureBody(index);
+        },
+        updateV2Status: function() {
+            var box = document.getElementById('v2-status');
+            if (!box) return;
+            if (!this.isV2) { box.style.display = 'none'; box.innerHTML = ''; return; }
+            var total = this.data.length;
+            var ready = this.getReadyCount();
+            var failed = this.getFailedCount();
+            if (this.indexing) {
+                box.style.display = 'block';
+                box.style.color = '#9ca3af';
+                box.textContent = '全文索引加载中（' + ready + '/' + total + '）…';
+            } else if (failed > 0) {
+                box.style.display = 'block';
+                box.style.color = '#ef4444';
+                box.innerHTML = '';
+                var span = document.createElement('span');
+                span.textContent = failed + ' 篇索引失败，正文检索不全';
+                var btn = document.createElement('button');
+                btn.textContent = '重试';
+                btn.style.marginLeft = '8px';
+                btn.style.textDecoration = 'underline';
+                btn.style.cursor = 'pointer';
+                btn.style.background = 'none';
+                btn.style.border = 'none';
+                btn.style.color = '#ef4444';
+                btn.style.fontSize = '11px';
+                var self = this;
+                btn.onclick = function() { self.retryFailed(); };
+                box.appendChild(span);
+                box.appendChild(btn);
+            } else {
+                box.style.display = 'none';
+                box.innerHTML = '';
+            }
+        },
         toggleSidebar: function() {
             document.getElementById('sidebar').classList.toggle('hidden');
         },
@@ -122,6 +265,9 @@ export function getClientShellTailCode(): string {
         },
         scrollToArticle: function(index) {
             this.currentIndex = index;
+            if (this.isV2 && !this.isReady(index) && !this.isFailed(index)) {
+                try { this.ensureBody(index); } catch(e) { console.warn('[Reader] ensureBody failed', e); }
+            }
             var self = this;
             forEach(document.querySelectorAll('.nav-item'), function(el, i) {
                 if (i === index) el.classList.add('active'); else el.classList.remove('active');

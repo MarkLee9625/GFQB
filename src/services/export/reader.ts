@@ -47,8 +47,10 @@ interface WorkerResponseV1 extends WorkerResponseBase {
 
 interface WorkerResponseV2 extends WorkerResponseBase {
     format: 'v2';
-    /** Worker 内拼好的完整注入脚本（主线程只做模板替换，不碰 100MB 数组） */
-    injectionScript: string;
+    /** 头段注入（meta/bodies/config，KB 级）：骨架之前 */
+    injectionHead: string;
+    /** 尾段注入（媒体非执行数据块，MB 级）：文档末尾 */
+    injectionTail: string;
 }
 
 type WorkerResponse = WorkerResponseV1 | WorkerResponseV2;
@@ -144,9 +146,21 @@ function injectDataIntoReader(
     return injectScriptIntoReader(template, injectionScript);
 }
 
-/** v2 注入脚本打进模板（脚本由 Worker 拼好，见 v2format.buildV2InjectionScript） */
-function injectV2DataIntoReader(template: string, injectionScript: string): string {
-    return injectScriptIntoReader(template, injectionScript);
+/**
+ * v2 注入打进模板：head 走锚点（骨架之前），tail 插到最后一个 `</body>` 前（文档末尾）。
+ * 拆分原因见 v2format.buildV2InjectionParts：媒体表占包 99%+，不能挡在骨架 DOM 之前。
+ */
+function injectV2DataIntoReader(template: string, injectionHead: string, injectionTail: string): string {
+    let html = injectScriptIntoReader(template, injectionHead);
+    if (injectionTail) {
+        const lastBodyIdx = html.lastIndexOf('</body>');
+        if (lastBodyIdx !== -1) {
+            html = html.slice(0, lastBodyIdx) + injectionTail + html.slice(lastBodyIdx);
+        } else {
+            html += injectionTail;
+        }
+    }
+    return html;
 }
 
 /**
@@ -250,9 +264,9 @@ export async function generateReaderHTML(
     const blob = serializeArticles(sortedArticles);
     const needsD3 = articlesContainKnowledgeGraph(sortedArticles);
     const d3Source = needsD3 ? await fetchD3Source() : null;
-    // v2 选型前置：模板存在 → v2（索引+分块）；缺失 → v1（降级骨架只读 v1，老链路保留演练）
+    // v2 选型前置：模板与降级骨架统一 v2（骨架已支持 v2 秒开/后台索引）；v1 仅保留兼容旧 Worker 残留
     const readerTemplate = await loadReaderTemplate();
-    const format: ReaderExportFormat = readerTemplate ? 'v2' : 'v1';
+    const format: ReaderExportFormat = 'v2';
     console.log(`[Export] 文章序列化完成，导出格式=${format}，准备 Web Worker 导出流程...`);
 
     return new Promise((resolve, reject) => {
@@ -306,7 +320,7 @@ export async function generateReaderHTML(
                 try {
                     let htmlContent: string;
                     if (data.format === 'v2' && readerTemplate) {
-                        htmlContent = injectV2DataIntoReader(readerTemplate, data.injectionScript);
+                        htmlContent = injectV2DataIntoReader(readerTemplate, data.injectionHead, data.injectionTail);
                         htmlContent = injectD3IfNeeded(htmlContent, d3Source);
                     } else if (data.format === 'v1' && readerTemplate) {
                         // 防御：模板存在却收到 v1（理论不可达，旧 Worker 残留时）
@@ -314,8 +328,11 @@ export async function generateReaderHTML(
                         htmlContent = injectD3IfNeeded(htmlContent, d3Source);
                     } else if (data.format === 'v1') {
                         htmlContent = buildReaderHTML(data.articlesB64, configB64, compressionMethod, sortedArticles, options, metadata);
+                    } else if (data.format === 'v2') {
+                        // 无模板分支：降级骨架同样产出 v2（head/tail 由 Worker 拼好，主线程只做模板替换）
+                        htmlContent = buildReaderHTMLV2(data.injectionHead, data.injectionTail, sortedArticles, options, metadata);
                     } else {
-                        throw new Error('降级骨架不支持 v2 数据（模板缺失但 Worker 返回 v2）');
+                        throw new Error('未知导出格式（模板缺失且 Worker 返回非法）');
                     }
                     worker.terminate();
                     resolve(htmlContent);
@@ -350,6 +367,7 @@ export async function generateReaderHTML(
 
 /**
  * dev 模式回退：无 reader-template.html 时生成 vanilla 动态骨架阅读器。
+ * v1 路径保留：仅旧 Worker 残留返回 v1 时使用，新导出恒为 v2。
  */
 function buildReaderHTML(
     articlesB64: string,
@@ -366,7 +384,7 @@ function buildReaderHTML(
         alternateDesign: options.useAlternateDesign ?? false
     };
 
-    console.log("[Export] Using dynamic skeleton template for export...");
+    console.log("[Export] Using dynamic skeleton template for export (v1 compat)...");
 
     const tocListHtml = sortedArticles
         .filter(a => !isSpecialCategory(a.category))
@@ -380,6 +398,39 @@ function buildReaderHTML(
         articlesJson: articlesB64,
         configJson: configB64,
         compressionMethod
+    });
+}
+
+/**
+ * dev 模式默认路径：无模板时同样产出 v2 骨架（meta 秒开目录 → 首篇优先 → 后台索引）。
+ * 注入脚本由 Worker 在线程内拼好（含 META/BODIES/MEDIA/CONFIG 六变量），主线程只做骨架替换。
+ */
+function buildReaderHTMLV2(
+    injectionHead: string,
+    injectionTail: string,
+    sortedArticles: Article[],
+    options: ExportOptions,
+    metadata: ExportMetadata
+): string {
+    const config = {
+        sidebarMeta: metadata.sidebarMeta || '',
+        logo: metadata.logo || '',
+        alternateDesign: options.useAlternateDesign ?? false
+    };
+
+    console.log("[Export] Using dynamic skeleton template for export (v2)...");
+
+    const tocListHtml = sortedArticles
+        .filter(a => !isSpecialCategory(a.category))
+        .map((a, i) => `<li class="toc-item"><span class="toc-title">${escapeHtml(a.title)}</span><span class="toc-dots"></span><span class="toc-page">${i + 1}</span></li>`)
+        .join('');
+
+    return getReaderSkeleton({
+        sidebarMeta: config.sidebarMeta,
+        logo: config.logo,
+        tocListHtml,
+        v2InjectionHead: injectionHead,
+        v2InjectionTail: injectionTail
     });
 }
 

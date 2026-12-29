@@ -91,36 +91,56 @@ describe('打印验证台架 fixture', () => {
     expect(doc.querySelector('.article-wrapper[data-article-id="4"]')).toBeNull();
   });
 
-  it('A2 回归：PDF 页图打印双约束存在（防撕裂残片页）', () => {
-    // .pdf-full-page img 块内必须有 max-height:280mm + max-width:100% + 居中
-    const imgRule = /\.pdf-full-page img\s*\{[^}]*\}/g;
-    const rules = html.match(imgRule) ?? [];
-    expect(rules.length).toBeGreaterThan(0);
-    const printRule = rules.find((r) => r.includes('max-height'));
-    expect(printRule).toBeDefined();
-    expect(printRule).toContain('max-height: 280mm');
-    expect(printRule).toContain('max-width: 100%');
+  it('A2 回归：整页图阳性双约束（出血页 296mm，防撕裂残片页）', () => {
+    // 命名页 full：margin 0 出血；由 wrapper 定高 296mm，图与页面同口径对齐
+    expect(html).toMatch(/@page\s+full\s*\{\s*margin:\s*0/);
+    const imgRules = html.match(/\.print-page-wrapper\.pdf-full-page img\s*\{[^}]*\}/g) ?? [];
+    expect(imgRules.length).toBeGreaterThan(0);
+    const printRule = imgRules.find((r) => r.includes('max-height'))!;
+    expect(printRule).toContain('max-height: 296mm');
+    expect(printRule).toContain('max-width: 210mm');
     expect(printRule).toContain('margin: 0 auto');
-    // wrapper 必须禁内部分页
+    // 每张整页图独立成页，且页内不许再分页
     expect(html).toMatch(/\.print-page-wrapper\.pdf-full-page\s*\{[^}]*break-inside:\s*avoid/);
+    expect(html).toMatch(/\.print-page-wrapper\.pdf-full-page\s*\{[^}]*break-before:\s*page/);
   });
 
-  it('A3 回归：@page 统一 + 封面封底打印定高 285mm（无 100vh 溢出）', () => {
-    // 不允许再出现 margin:0 的 @page（与 skeleton 的 12mm 底边距打架）
-    expect(html).not.toMatch(/@page\s*\{\s*margin:\s*0\s*;/);
-    // 肯定断言：两处 @page 值一致（删一处也能发现）
+  it('A3 回归：@page 几何唯一 + 页眉页脚边距框 + 出血页不出页眉页码', () => {
+    // 默认页只允许一处定义（旧版两处 @page 打架靠源码顺序兜底）
     const pageRules = html.match(/@page\s*\{[^}]*\}/g) ?? [];
-    expect(pageRules.length).toBeGreaterThanOrEqual(2);
-    for (const rule of pageRules) {
-      expect(rule).toMatch(/margin:\s*0\s+0\s+12mm/);
-    }
-    // 封面/封底内根打印定高 285mm
-    expect(html).toMatch(/\.cover-root,\s*\.magazine-cover[^{]*\{[^}]*height:\s*285mm/);
+    expect(pageRules.length).toBe(1);
+    expect(pageRules[0]).toMatch(/margin:\s*25mm\s+22mm\s+22mm\s+22mm/);
+    // 页眉：刊名 / 期号；页脚：CSS 页计数器
+    expect(html).toMatch(/@top-left\s*\{[^}]*content:\s*"[^"]*工法情报/);
+    expect(html).toMatch(/@top-right\s*\{[^}]*content:/);
+    expect(html).toMatch(/@bottom-center\s*\{[^}]*counter\(page\)/);
+    // 封面/封底/整页图：命名页 + 无页眉页码
+    expect(html).toMatch(/@page\s+cover\s*\{[^}]*@top-left\s*\{\s*content:\s*none/);
+    expect(html).toMatch(/@page\s+full\s*\{\s*margin:\s*0/);
+    // 默认页 1 处计数器 + cover/full 各 1 处 content:none
+    expect(html.match(/@bottom-center\s*\{\s*content:\s*none/g)?.length).toBe(2);
+    expect(html).toMatch(/\.print-page-wrapper\.cover-page[^{]*\{[^}]*height:\s*296mm/);
   });
 
-  it('A3 回归：正文/目录 wrapper 打印底 padding 为 0（防孤儿 padding 空白页）', () => {
-    expect(html).toMatch(
-      /\.print-page-wrapper\.article-wrapper,\s*\.print-page-wrapper\.toc-page\s*\{[^}]*padding:\s*5mm 20mm 0/
-    );
+  it('A3 回归：打印态 wrapper 零内边距（边距交给 @page，防孤儿 padding 空白页）', () => {
+    expect(html).toMatch(/\.print-page-wrapper\s*\{[^}]*padding:\s*0\s*!important/);
+    // 封面/封底/整页图定高与可打印高度对齐，避免舍入挤出一张空白页
+    expect(html).toMatch(/\.print-page-wrapper\.cover-page,\s*\n?\s*\.print-page-wrapper\.back-page\s*\{[^}]*max-height:\s*296mm/);
+  });
+
+  it('A4 回归：文章连续排版 + 段落允许分页 + 旧版逐篇页脚关闭（空页根治）', () => {
+    // 文章之间不再强制分页：原先每篇末尾会留下大片空白
+    expect(html).toMatch(/\.print-page-wrapper\.article-wrapper\s*\{[^}]*break-before:\s*auto/);
+    // 段内 avoid 会把整段推到下一页、留下空白；只保留孤行寡行控制
+    expect(html).toMatch(/\.sws-prose p\s*\{[^}]*orphans:\s*2/);
+    expect(html).toMatch(/\.sws-prose p\s*\{[^}]*break-inside:\s*auto/);
+    // 「End of Article + Logo」页脚曾经独占整页
+    expect(html).toMatch(/\.article-footer-knowledge-base,\s*\.article-end-mark\s*\{\s*display:\s*none/);
+  });
+
+  it('A5 回归：期刊正文（宋体/首行缩进）+ 目录页码分页估算脚本', () => {
+    expect(html).toMatch(/\.sws-prose\s*\{[^}]*font-family:\s*"Times New Roman",\s*"SimSun"/);
+    expect(html).toMatch(/\.sws-prose p\s*\{[^}]*text-indent:\s*2em/);
+    expect(html).toContain('__swsPageMap');
   });
 });

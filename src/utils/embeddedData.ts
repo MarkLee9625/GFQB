@@ -159,6 +159,8 @@ export interface V2Store {
   method: EmbeddedCompressionMethod;
   bodiesB64: string[];
   media: string[];
+  /** 新版尾段媒体表：各数据块元素 id（与 media 下标对齐，优先于 media 使用） */
+  mediaIds?: string[] | null;
 }
 
 export interface V2Manifest extends V2Store {
@@ -172,9 +174,31 @@ export function readV2Store(): V2Manifest | null {
   const metaB64 = w?.__SWS_V2_META_B64__;
   const bodiesB64 = w?.__SWS_V2_BODIES_B64__;
   const media = w?.__SWS_V2_MEDIA__;
-  if (typeof metaB64 !== 'string' || !Array.isArray(bodiesB64) || !Array.isArray(media)) return null;
+  const mediaIds = w?.__SWS_V2_MEDIA_IDS__;
+  if (typeof metaB64 !== 'string' || !Array.isArray(bodiesB64)) return null;
+  const hasIds = Array.isArray(mediaIds);
   const m = w?.__SWS_V2_METHOD__ ?? w?.__SWS_COMPRESSION_METHOD__;
-  return { metaB64, bodiesB64, media, method: m === 'gzip' || m === 'deflate' ? m : 'none' };
+  return {
+    metaB64,
+    bodiesB64,
+    media: Array.isArray(media) ? media : [],
+    mediaIds: hasIds ? mediaIds : null,
+    method: m === 'gzip' || m === 'deflate' ? m : 'none',
+  };
+}
+
+/**
+ * 新版尾段媒体按需取值：每项一个 `<script type="text/plain" id="...">`，
+ * 只在该篇回填时才读 textContent（避免打开即物化整张媒体表）。
+ */
+function mediaGetter(ids: string[] | null | undefined): ((index: number) => string | undefined) | undefined {
+  if (!ids) return undefined;
+  return (index: number) => {
+    const id = ids[index];
+    if (!id || typeof document === 'undefined') return undefined;
+    const el = document.getElementById(id);
+    return el ? el.textContent ?? undefined : undefined;
+  };
 }
 
 /** 解码 meta（KB 级，主线程直接解即可） */
@@ -229,7 +253,7 @@ export function createV2BodyLoader(store: V2Store, shells: ArticleShell[]): V2Bo
         const b64 = store.bodiesB64[idx];
         if (typeof b64 !== 'string' || b64 === '') throw new Error(`v2 body 缺失: ${idx}`);
         const text = store.method === 'none' ? decodeB64Utf8(b64) : await gunzipText(b64, store.method);
-        const article = restoreV2Article(text, store.media);
+        const article = restoreV2Article(text, store.media, mediaGetter(store.mediaIds));
         const expectedId = shells[idx]?.id;
         if (expectedId === undefined || article.id !== expectedId) {
           throw new Error(`[v2] 下标错位: bodies[${idx}].id=${article.id} ≠ shells[${idx}].id=${expectedId}`);
@@ -250,7 +274,7 @@ export function createV2BodyLoader(store: V2Store, shells: ArticleShell[]): V2Bo
     cachedCount: () => cache.size,
     releaseMedia: () => {
       store.media.length = 0;
+      if (store.mediaIds) store.mediaIds.length = 0;
     },
   };
 }
-

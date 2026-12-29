@@ -25,6 +25,8 @@ declare global {
     __SWS_V2_BODIES_B64__?: string[];
     /** v2：媒体表（`mime,b64` 单编码，不压缩） */
     __SWS_V2_MEDIA__?: string[];
+    /** v2 新版：媒体表改为尾段非执行数据块，这里存各块元素 id（与 media 下标对齐） */
+    __SWS_V2_MEDIA_IDS__?: string[];
     /** v2：压缩方式（与 __SWS_COMPRESSION_METHOD__ 同值，显式一份） */
     __SWS_V2_METHOD__?: string;
     /** PDF.js 库实例（构建后内联注入，post-build.js 约定 window.pdfjsLib） */

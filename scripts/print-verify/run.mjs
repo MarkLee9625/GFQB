@@ -44,10 +44,16 @@ console.log('—— [1/3] 生成 fixture（真实导出链路）');
   console.log(`fixture OK (${r.secs}s) ${(fs.statSync(FIXTURE_HTML).size / 1024).toFixed(0)}KB`);
 }
 
-// Step 2: headless 打印
-console.log('—— [2/3] headless Chrome 打 PDF');
+// Step 2: headless 打印（走 CDP，并等目录页码分页估算脚本跑完，否则 PDF 里是旧页码）
+console.log('—— [2/3] headless Chrome 打 PDF（CDP，等 __swsPageMap）');
 {
-  const r = sh(process.execPath, [path.join(HERE, 'print-pdf.mjs'), FIXTURE_HTML, FIXTURE_PDF]);
+  const r = sh(process.execPath, [
+    path.join(HERE, 'print-pdf-cdp.mjs'),
+    FIXTURE_HTML,
+    FIXTURE_PDF,
+    '--wait-js', 'window.__swsPageMap',
+    '--timeout', '60000',
+  ]);
   console.log(r.stdout || '');
   if (r.status !== 0 || r.error) {
     console.error(`打印失败 (${r.secs}s): ${r.error ? r.error.message : ''}\n${(r.stderr || '').slice(-2000)}`);
@@ -69,9 +75,9 @@ console.log('—— [3/3] 页图谱判定（strict）');
     const probe = sh(cmd, [...pre, '-c', 'import pypdf, fitz, PIL']);
     if (probe.error || probe.status !== 0) { tried.push(cmd); continue; }
     // --render 必开：headless 把撕裂两半挂同一 XObject，字节口径失效（见 page-map.py）。
-    // --expect-pages=23：健康基线（封面1+目录1+正文一2+头1+PDF15+头1+正文二1+封底1；
-    // 撕裂半页若与下篇头同页 render 视其非空，只能靠页数门；A2 修复后锁定）。
-    const EXPECT_PAGES = 23;
+    // --expect-pages=22：健康基线（封面1+目录1+正文连续流+PDF15+封底1；
+    // 2026-12 期刊版式改造后文章连续排版，页数由 23 降到 22，锁基线防空白页回归）。
+    const EXPECT_PAGES = 22;
     const r = sh(cmd, [...pre, path.join(HERE, 'page-map.py'), FIXTURE_PDF,
       '--strict', '--render', '--expect-pages', String(EXPECT_PAGES)]);
     console.log(r.stdout || '');

@@ -328,6 +328,7 @@ const AppContent: React.FC = () => {
   const { handleGenerateForeword, handleGenerateGraph, handleForceGenerateGraph, handleAdoptArticle } = useAiFeatures({
     articles,
     createArticle,
+    updateArticle,
     setCurrentId,
     setImportProgress,
     importProgress,

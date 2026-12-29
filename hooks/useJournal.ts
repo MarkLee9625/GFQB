@@ -258,6 +258,10 @@ export function useJournal() {
       const next = [...prev];
       next[idx] = updated;
 
+      if (updates.order !== undefined) {
+        return sortArticlesByPriority(next);
+      }
+
       if (updates.category !== undefined) {
         const oldCategory = prev[idx].category;
         if (isSpecialCategory(updates.category) || isSpecialCategory(oldCategory)) {
@@ -268,7 +272,7 @@ export function useJournal() {
     });
   }, [debouncedSaveArticle, persistNow, cancelPendingSave]);
 
-  const createArticle = useCallback(async (articleData: Partial<Article>) => {
+  const createArticle = useCallback(async (articleData: Partial<Article>, options?: { order?: number }) => {
     const maxOrder = articlesRef.current.length > 0
       ? articlesRef.current.reduce((max, a) => Math.max(max, Number(a.order) || 0), 0)
       : 0;
@@ -283,7 +287,8 @@ export function useJournal() {
       category: restData.category || '工艺工法',
       content: restData.content || '',
       abstract: restData.abstract || '',
-      order: maxOrder + 1000,
+      // 允许调用方指定插入位置（如卷首语紧跟封面）；默认仍追加到末尾
+      order: options?.order ?? maxOrder + 1000,
     };
     try {
       await db.saveArticle(newArt);

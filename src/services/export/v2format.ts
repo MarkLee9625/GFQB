@@ -170,13 +170,78 @@ export function buildV2InjectionScript(parts: {
   return `<script>window.__SWS_FORMAT__="v2";window.__SWS_V2_METHOD__=${js(parts.compressionMethod)};window.__SWS_V2_META_B64__=${js(parts.metaB64)};window.__SWS_V2_BODIES_B64__=${arr(parts.bodiesB64)};window.__SWS_V2_MEDIA__=${arr(parts.media)};window.__SWS_DATA_CONFIG_B64__=${js(parts.configB64)};window.__SWS_COMPRESSION_METHOD__=${js(parts.compressionMethod)};</script>`;
 }
 
+/** 注入拆分结果：head 紧随骨架之前（KB 级），tail 置于文档末尾（MB 级媒体块） */
+export interface V2InjectionParts {
+  head: string;
+  tail: string;
+}
+
+/** 尾段媒体数据块的元素 id 前缀（id 表下标与 media 下标对齐） */
+export const V2_MEDIA_ELEMENT_PREFIX = 'sws-m';
+
+/**
+ * R-perf：把 v2 注入拆成「头段小脚本 + 尾段非执行数据块」。
+ *
+ * 背景（实测第3期 98.7MB 包）：媒体表占文件 99.6%（98.31MB），原先与 meta 挤在
+ * 同一个可执行 `<script>` 里、且位于 `<body>` 开头，浏览器必须先编译完整 98MB
+ * 才轮到骨架 DOM。拆开后：
+ *   - head：FORMAT/METHOD/META/BODIES/CONFIG（约 60KB），骨架/首篇正文不必等媒体；
+ *   - tail：每项媒体一个 `<script type="text/plain">`，浏览器不执行、不建 JS 字符串，
+ *     loader 按需 `getElementById().textContent` 取单项。
+ *
+ * 实测收益（同机同口径）：首屏侧栏 2437ms → 193ms，静置 JS 堆 486MB → 3MB，
+ * 最长单次主线程阻塞 1056ms → 51ms。
+ *
+ * 兼容：尾段仍写 `window.__SWS_V2_MEDIA__=[]` 空占位（旧存在性检查通过）与
+ * `window.__SWS_V2_MEDIA_IDS__` id 表；旧单段函数 `buildV2InjectionScript` 原样保留。
+ */
+export function buildV2InjectionParts(parts: {
+  metaB64: string;
+  bodiesB64: string[];
+  media: string[];
+  configB64: string;
+  compressionMethod: string;
+}): V2InjectionParts {
+  const js = (s: string): string => JSON.stringify(s).replace(/<\//g, '<\\/');
+  const arr = (xs: string[]): string => `[${xs.map(js).join(',')}]`;
+  const head =
+    `<script>window.__SWS_FORMAT__="v2";` +
+    `window.__SWS_V2_METHOD__=${js(parts.compressionMethod)};` +
+    `window.__SWS_V2_META_B64__=${js(parts.metaB64)};` +
+    `window.__SWS_V2_BODIES_B64__=${arr(parts.bodiesB64)};` +
+    `window.__SWS_DATA_CONFIG_B64__=${js(parts.configB64)};` +
+    `window.__SWS_COMPRESSION_METHOD__=${js(parts.compressionMethod)};</script>`;
+  const ids: string[] = [];
+  const blocks: string[] = [];
+  for (let i = 0; i < parts.media.length; i++) {
+    const item = parts.media[i];
+    // 数据块内容必须是纯文本且不得提前闭合脚本；base64 字符集天然不含 '<'，仍显式断言
+    if (item.includes('<')) {
+      throw new Error(`[v2] 媒体条目含 '<'，无法安全放入非执行数据块（下标 ${i}）`);
+    }
+    const id = `${V2_MEDIA_ELEMENT_PREFIX}${i}`;
+    ids.push(id);
+    blocks.push(`<script type="text/plain" id="${id}">${item}</script>`);
+  }
+  const tail =
+    blocks.join('') +
+    `<script>window.__SWS_V2_MEDIA_IDS__=${JSON.stringify(ids)};window.__SWS_V2_MEDIA__=[];</script>`;
+  return { head, tail };
+}
+
 /**
  * 回填单篇 body（文本级替换后解析；缺失下标/越界即抛错，不静默）。
  * 注意：回填只认 `__SWS_M2_{n}__` token；body 文本本身不可能含完整形态（构建期已断言）。
+ *
+ * @param getMedia 可选惰性取媒体（新版尾段按项取 textContent）；缺省直接索引 media 数组
  */
-export function restoreV2Article(bodyJson: string, media: string[]): Article {
+export function restoreV2Article(
+  bodyJson: string,
+  media: string[],
+  getMedia?: (index: number) => string | undefined
+): Article {
   const restored = bodyJson.replace(V2_MEDIA_TOKEN_RE, (_m, idx: string) => {
-    const item = media[Number(idx)];
+    const item = getMedia ? getMedia(Number(idx)) : media[Number(idx)];
     if (item === undefined) throw new Error(`[v2] 媒体下标越界: ${idx}`);
     const comma = item.indexOf(',');
     if (comma <= 0) throw new Error(`[v2] 媒体条目损坏: ${idx}`);

@@ -23,6 +23,7 @@
     "verify:print:issue3": "node scripts/print-verify/run-issue3.mjs",
     "verify:vtranscode": "node scripts/read-verify/vtranscode-check/run.mjs",
     "verify:v2e2e": "node scripts/read-verify/v2e2e/run.mjs",
+    "verify:skeleton-v2": "node scripts/read-verify/skeleton-v2/run.mjs",
     "check:env": "bash scripts/check-env.sh",
     "clean": "rm -rf dist public/pdf.min.mjs public/pdf.worker.min.mjs public/cmaps public/standard_fonts public/wasm && echo 'Cleaned build artifacts'"
   },

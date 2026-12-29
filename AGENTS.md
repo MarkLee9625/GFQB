@@ -12,13 +12,17 @@
 
 后续开发按 **`docs/开发方案-性能优化与功能增强.md`** 执行：8 张任务卡（P0-A 媒体拆表、P0-B 保存 flush、P1-A 回收站+备份、P1-B 状态域拆分、P2-A 撤销栈、P2-B 图谱 ?raw 改造、P2-C 小件包、P3 随卡测试），每卡含现状证据/设计/步骤/验收/风险。**开工前先读该文档**；完成后在此节标注进度并回填文档附录 B 性能基线。
 
-阅读包优化按 **`docs/开发方案-阅读包体积与打开速度优化.md`**（R 系列）执行。**2026-10-20 落地**：打印空白页根治（A1 台架/A2 双约束/A3 分页清理/A4 真数据回归）+ R0 基线/R-D0 去重/R1-a/R1-b/R2 守卫/R3 告警/R4/R4-auto（v2 布局说明见 `docs/阅读包v2布局说明.md`；发布须 `npm run build` 后用生产服务导出，dev 导出为 v1 骨架）。
+阅读包优化按 **`docs/开发方案-阅读包体积与打开速度优化.md`**（R 系列）执行。**2026-10-20 落地**：打印空白页根治（A1 台架/A2 双约束/A3 分页清理/A4 真数据回归）+ R0 基线/R-D0 去重/R1-a/R1-b/R2 守卫/R3 告警/R4/R4-auto + 降级骨架 v2 化（v2 布局说明见 `docs/阅读包v2布局说明.md`；dev/生产统一默认 v2，骨架秒开/后台索引/检索口径与 React 版一致）。
+
+**2026-12-29 落地「期刊式打印版面 v3」**：正文改宋体、加页眉（刊名/期号）与页脚页码（CSS `@page` 边距框）、文章连续排版（取消逐篇分页与逐篇页脚）、目录页码由客户端分页估算脚本回填（CDP 打印等待 `__swsPageMap`）。设计说明与验收口径见 `docs/打印版面-期刊式v3.md`；标题上方不排栏目小标（「特别报道」「工法」这类行不显示）；第 3 期实测 118 → 105 页，文字页平均底部留白 32.7% → 15.6%。**打印链路验收请用 `npm run verify:print` / `verify:print:issue3`**（后者已含目录页码核对）。
+
+**2026-12-29 落地「阅读包拆分注入（R-perf）」**：v2 数据注入拆两段——head（meta/bodies/config，KB 级，骨架之前）+ tail（媒体表改为每项一个非执行 `<script type="text/plain">` 数据块，`__SWS_V2_MEDIA_IDS__` 按需取，文档末尾）。实测同数据同大小 113.4MB 对比：首屏骨架 **2477ms → 247ms（10×）**，骨架时 JS 堆 **633MB → 1MB**，静置堆 633MB → 408MB。**媒体表不再进 JS 字符串，也不再挡在骨架 DOM 之前**。两个 loader（骨架 `client/helpers.ts` + React `embeddedData.ts`）均支持新格式，旧 v2 包按 media 数组原路兼容；骨架 `createV2Loader` 内置 `ensureReady`（首篇可能在尾段解析前被打开）。布局与实测见 `docs/阅读包v2布局说明.md` §2/§5。**待办 P0-2**：正文仍全量内联媒体，索引期约 1s 主线程阻塞、静置堆约 408MB。
 
 ## 暂停开发事项（2026-09-05 用户决议）
 
 - **AI 选题评审暂停开发**：`batchEvaluateArticles`（`services/ai/review.ts`）及配套入口（`AiCurationModal` 评审链路）暂时用不到，现有代码保持原样可用，不删除、不增强。
 - 连带搁置：已识别的“评审批量无上限→按 10 篇分批”改造，在评审解冻前不实施。
-- 同日决议：卷首语（`generateForeword`）推理强度保持默认 `max`，不降档。—— **2026-10-19 用户改判：全局默认思考强度改为 `high`（模型仍 `deepseek-flash`），且所有调用（含元数据/扩写/标题/评审/学术编译等轻任务）统一 `high`，不再有传 `low` 的调用点；本条作废**。
+- 同日决议：卷首语（`generateForeword`）推理强度保持默认 `max`，不降档。—— **2026-10-19 用户改判：全局默认思考强度改为 `high`（模型仍 `deepseek-flash`），且所有调用（含元数据/扩写/标题/评审/学术编译等轻任务）统一 `high`，不再有传 `low` 的调用点；本条作废**。**2026-12-29 用户再次要求：卷首语（`generateForeword`）单独使用 `reasoningEffort: 'max'`，其余调用仍统一 `high`。**
 
 ## 文件编辑约定（重要）
 
@@ -56,7 +60,7 @@ npm run typecheck    # tsc --noEmit
 npm run start        # 生产模式 (NODE_ENV=production node server.js)
 npm run test:watch   # vitest 监听模式
 npm run test:server  # BFF 回归测试 (node --test server.test.mjs)
-npm run verify:print / :issue3 / :v2e2e / :vtranscode  # 打印台架 / 真数据回归 / v2端到端 / 转码真机门
+npm run verify:print / :issue3 / :v2e2e / :vtranscode / :skeleton-v2  # 打印台架 / 真数据回归 / v2端到端 / 转码真机门 / 骨架v2门
 npm run test:file <path>  # bash scripts/test-file.sh <path>（单文件测试）
 npm run test:coverage     # 仅 fileHelpers.ts + pasteCleaner.ts
 npm run clean             # 清理构建产物（dist/ + public 下 PDF.js 资源）

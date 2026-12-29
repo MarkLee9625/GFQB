@@ -9,29 +9,43 @@
 export function getClientRenderMethodsCode(): string {
     return `
         renderList: function(term) {
-            term = term || '';
+            term = (term || '').toLowerCase();
+            var q = term.replace(/^\\s+|\\s+$/g, '');
             var listEl = document.getElementById('article-list');
             if (!listEl) return;
             listEl.innerHTML = '';
             var searchRegex = null;
-            if (term) {
+            if (q) {
                 var pattern = '[.*+?^\\$\\{\\}()|\\[\\]\\\\]';
-                var safeTerm = term.replace(new RegExp(pattern, 'g'), '\\$&');
+                var safeTerm = q.replace(new RegExp(pattern, 'g'), '\\$&');
                 searchRegex = new RegExp(safeTerm, 'i');
             }
             var self = this;
             this.data.forEach(function(item, index) {
-                if (searchRegex) {
-                    var matchTitle = item.title && searchRegex.test(item.title);
-                    var matchContent = item.content && searchRegex.test(item.content);
-                    if (!matchTitle && !matchContent) return;
+                if (q) {
+                    if (self.isV2) {
+                        var t = (item.title || '').toLowerCase();
+                        var ab = (item.abstract || '').toLowerCase();
+                        var tg = '';
+                        if (item.tags && item.tags.join) tg = item.tags.join(' ').toLowerCase();
+                        if (t.indexOf(q) !== -1 || ab.indexOf(q) !== -1 || tg.indexOf(q) !== -1) {
+                        } else {
+                            if (!searchRegex.test(item.content || '')) return;
+                        }
+                    } else {
+                        var matchTitle = item.title && searchRegex.test(item.title);
+                        var matchContent = item.content && searchRegex.test(item.content);
+                        if (!matchTitle && !matchContent) return;
+                    }
                 }
                 var li = document.createElement('li');
                 li.className = 'nav-item ' + (index === self.currentIndex ? 'active' : '');
                 li.id = 'nav-item-' + index;
                 li.onclick = function() { self.scrollToArticle(index); };
                 var isSpecial = item.category === '封面' || item.category === '封底';
-                li.innerHTML = '<div class="nav-item-title ' + (isSpecial ? 'special-title' : '') + '">' + escapeForJS(item.title) + '</div>';
+                var pdfBadge = '';
+                if (item.pdfData || item.hasPdf) pdfBadge = '<span style="background:#fee2e2;color:#ef4444;font-size:9px;padding:1px 4px;border-radius:4px;font-weight:bold;margin-right:4px;">PDF</span>';
+                li.innerHTML = '<div class="nav-item-title ' + (isSpecial ? 'special-title' : '') + '">' + pdfBadge + escapeForJS(item.title) + '</div>';
                 listEl.appendChild(li);
             });
         },
@@ -55,6 +69,12 @@ export function getClientRenderMethodsCode(): string {
                     wrapper.className = 'article-wrapper';
                     wrapper.id = 'article-' + i;
 
+                    if (self.isV2 && !self.isReady(i)) {
+                        self.renderPlaceholder(wrapper, article, i);
+                        container.appendChild(wrapper);
+                        continue;
+                    }
+
                     if (article.category === '封面') {
                         console.log('[Reader] Rendering cover #' + i);
                         self.renderCover(wrapper, article);
@@ -64,40 +84,7 @@ export function getClientRenderMethodsCode(): string {
                     } else {
                         console.log('[Reader] Rendering article #' + i + ':', article.title || 'Untitled');
                         self.renderNormal(wrapper, article);
-
-                        var mediaElements = wrapper.querySelectorAll('.article-body img, .article-body video, iframe[data-pdf-src]');
-                        for (var j = 0; j < mediaElements.length; j++) {
-                            var mediaEl = mediaElements[j];
-                            var placeholder = document.createElement('div');
-                            placeholder.className = 'media-lazy-placeholder';
-                            placeholder.dataset.articleIndex = i;
-                            placeholder.dataset.mediaIndex = j;
-                            var mediaType = mediaEl.tagName.toLowerCase();
-                            placeholder.dataset.mediaType = mediaType;
-                            placeholder.dataset.className = mediaEl.className || '';
-                            placeholder.dataset.cssText = mediaEl.style.cssText || '';
-                            if (mediaType === 'img') {
-                                placeholder.dataset.src = mediaEl.getAttribute('data-src') || mediaEl.src || '';
-                                placeholder.dataset.alt = mediaEl.alt || '';
-                                if (mediaEl.style.width) placeholder.style.width = mediaEl.style.width;
-                                if (mediaEl.style.height) placeholder.style.height = mediaEl.style.height;
-                            } else if (mediaType === 'video') {
-                                placeholder.dataset.src = mediaEl.getAttribute('data-src') || mediaEl.src || '';
-                                placeholder.dataset.poster = mediaEl.poster || '';
-                            } else if (mediaType === 'iframe') {
-                                placeholder.dataset.src = 'pdf-placeholder';
-                            }
-                            placeholder.style.display = 'inline-block';
-                            placeholder.style.backgroundColor = '#f3f4f6';
-                            placeholder.style.borderRadius = '4px';
-                            placeholder.style.minWidth = '100px';
-                            placeholder.style.minHeight = '100px';
-                            placeholder.style.textAlign = 'center';
-                            placeholder.style.lineHeight = '100px';
-                            placeholder.style.color = '#9ca3af';
-                            placeholder.innerHTML = '[' + mediaType.toUpperCase() + ']';
-                            mediaEl.parentNode.replaceChild(placeholder, mediaEl);
-                        }
+                        self.decorateMediaPlaceholders(wrapper, i);
                     }
                     container.appendChild(wrapper);
                 } catch (renderErr) {
@@ -105,6 +92,96 @@ export function getClientRenderMethodsCode(): string {
                 }
             }
             console.log('[Reader] All articles rendered, total:', this.data.length);
+        },
+        renderPlaceholder: function(wrapper, article, index) {
+            var title = article.title || 'Untitled';
+            var failed = this.isFailed ? this.isFailed(index) : false;
+            wrapper.innerHTML = '';
+            var box = document.createElement('div');
+            box.style.cssText = 'max-width:980px;margin:0 auto;padding:60px 24px;text-align:center;';
+            var h = document.createElement('div');
+            h.style.cssText = 'font-size:20px;font-weight:bold;color:#111827;margin-bottom:16px;';
+            h.textContent = title;
+            box.appendChild(h);
+            if (failed) {
+                var err = document.createElement('div');
+                err.style.cssText = 'color:#ef4444;font-size:14px;font-weight:bold;margin-bottom:12px;';
+                err.textContent = '正文加载失败';
+                box.appendChild(err);
+                var btn = document.createElement('button');
+                btn.textContent = '重试';
+                btn.style.cssText = 'padding:6px 16px;font-size:12px;font-weight:bold;color:#005596;border:1px solid #d1d5db;border-radius:6px;background:#fff;cursor:pointer;';
+                var self = this;
+                btn.onclick = function() { self.retryOne(index); };
+                box.appendChild(btn);
+            } else {
+                var spin = document.createElement('div');
+                spin.style.cssText = 'width:32px;height:32px;border:4px solid #e5e7eb;border-top-color:#005596;border-radius:50%;margin:0 auto 12px;animation:spin 1s linear infinite;';
+                box.appendChild(spin);
+                var tip = document.createElement('div');
+                tip.style.cssText = 'color:#9ca3af;font-size:14px;';
+                tip.textContent = '正文加载中…';
+                box.appendChild(tip);
+            }
+            wrapper.appendChild(box);
+        },
+        decorateMediaPlaceholders: function(wrapper, articleIndex) {
+            var mediaElements = wrapper.querySelectorAll('.article-body img, .article-body video, iframe[data-pdf-src]');
+            for (var j = 0; j < mediaElements.length; j++) {
+                var mediaEl = mediaElements[j];
+                var placeholder = document.createElement('div');
+                placeholder.className = 'media-lazy-placeholder';
+                placeholder.dataset.articleIndex = articleIndex;
+                placeholder.dataset.mediaIndex = j;
+                var mediaType = mediaEl.tagName.toLowerCase();
+                placeholder.dataset.mediaType = mediaType;
+                placeholder.dataset.className = mediaEl.className || '';
+                placeholder.dataset.cssText = mediaEl.style.cssText || '';
+                if (mediaType === 'img') {
+                    placeholder.dataset.src = mediaEl.getAttribute('data-src') || mediaEl.src || '';
+                    placeholder.dataset.alt = mediaEl.alt || '';
+                    if (mediaEl.style.width) placeholder.style.width = mediaEl.style.width;
+                    if (mediaEl.style.height) placeholder.style.height = mediaEl.style.height;
+                } else if (mediaType === 'video') {
+                    placeholder.dataset.src = mediaEl.getAttribute('data-src') || mediaEl.src || '';
+                    placeholder.dataset.poster = mediaEl.poster || '';
+                } else if (mediaType === 'iframe') {
+                    placeholder.dataset.src = 'pdf-placeholder';
+                }
+                placeholder.style.display = 'inline-block';
+                placeholder.style.backgroundColor = '#f3f4f6';
+                placeholder.style.borderRadius = '4px';
+                placeholder.style.minWidth = '100px';
+                placeholder.style.minHeight = '100px';
+                placeholder.style.textAlign = 'center';
+                placeholder.style.lineHeight = '100px';
+                placeholder.style.color = '#9ca3af';
+                placeholder.innerHTML = '[' + mediaType.toUpperCase() + ']';
+                mediaEl.parentNode.replaceChild(placeholder, mediaEl);
+            }
+        },
+        refreshOne: function(index) {
+            var wrapper = document.getElementById('article-' + index);
+            if (!wrapper) return;
+            var article = this.data[index];
+            if (!article) return;
+            wrapper.innerHTML = '';
+            if (this.isV2 && !this.isReady(index)) {
+                this.renderPlaceholder(wrapper, article, index);
+                return;
+            }
+            if (article.category === '封面') {
+                this.renderCover(wrapper, article);
+            } else if (article.category === '封底') {
+                this.renderBack(wrapper, article);
+            } else {
+                this.renderNormal(wrapper, article);
+                this.decorateMediaPlaceholders(wrapper, index);
+                try { if (this.observeNewPlaceholders) this.observeNewPlaceholders(wrapper); } catch(e) {}
+            }
+            if (index === this.currentIndex) {
+                try { this.scrollToArticle(index); } catch(e) {}
+            }
         },
         renderCover: function(el, article) {
             var templateId = this.alternateDesign ? 'tpl-magazine-cover' : 'tpl-normal-cover';

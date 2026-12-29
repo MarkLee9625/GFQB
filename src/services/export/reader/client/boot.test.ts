@@ -21,3 +21,33 @@ describe('getClientBootCode（R1-a）', () => {
     expect(() => new Function(getClientBootCode())).not.toThrow();
   });
 });
+
+describe('getClientBootCode（v2 骨架）', () => {
+  it('v2 存在性检查 + 三段齐全才走 v2', () => {
+    const code = getClientBootCode();
+    expect(code).toContain('v2ReadStore()');
+    expect(code).toContain('__SWS_V2_SHELLS__');
+    expect(code).toContain('__SWS_V2_LOADER__');
+  });
+
+  it('下标/id 错位抛响亮错 + 成功即清空 b64', () => {
+    const code = getClientBootCode();
+    expect(code).toContain('下标错位');
+    expect(code).toContain("store.bodiesB64[idx] = ''");
+  });
+
+  it('在途去重 + 大包 Worker 阈值 + 干净完成释放媒体表', () => {
+    const code = getClientBootCode();
+    expect(code).toContain('inflight[idx]');
+    expect(code).toContain('decompressSingleInWorker');
+    expect(code).toContain('262144');
+    expect(code).toContain('releaseMedia');
+  });
+
+  it('后台索引失败走 onBodyFail，v1 老路径保留', () => {
+    const code = getClientBootCode();
+    expect(code).toContain('onBodyFail');
+    expect(code).toContain('onIndexDone');
+    expect(code).toContain('decompressInWorker(method, updateProgress)');
+  });
+});
